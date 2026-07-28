@@ -6,10 +6,13 @@ import type { StorageProvider } from './StorageProvider'
  * local cache is left untouched, so a failed save is simply not applied.
  */
 export class MirrorStorageProvider implements StorageProvider {
-  constructor(
-    private readonly local: StorageProvider,
-    private readonly remote: StorageProvider,
-  ) {}
+  private readonly local: StorageProvider
+  private readonly remote: StorageProvider
+
+  constructor(local: StorageProvider, remote: StorageProvider) {
+    this.local = local
+    this.remote = remote
+  }
 
   get(id: string): Promise<ArrayBuffer | null> {
     return this.local.get(id)

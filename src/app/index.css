@@ -1,0 +1,107 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'DM Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-display: 'Fraunces', ui-serif, Georgia, serif;
+
+  --color-canvas: #f3f1ec;
+  --color-surface: #faf9f6;
+  --color-panel: #efece5;
+  --color-panel-hover: #e5e1d8;
+  --color-edge: #d9d4c8;
+  --color-ink: #1c1b19;
+  --color-muted: #6f6a60;
+  --color-accent: #0d5c4d;
+  --color-accent-hover: #0a4a3e;
+  --color-accent-fg: #f4faf7;
+  --color-danger: #9b2c2c;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    color: var(--color-ink);
+    background: var(--color-canvas);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  button,
+  input,
+  textarea,
+  select {
+    font: inherit;
+  }
+}
+
+@utility font-display {
+  font-family: var(--font-display);
+}
+
+.prose-vault p {
+  margin: 0 0 0.75rem;
+}
+
+.prose-vault h2 {
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+  margin: 1rem 0 0.5rem;
+}
+
+.prose-vault ul {
+  list-style: disc;
+  padding-left: 1.25rem;
+  margin: 0 0 0.75rem;
+}
+
+.prose-vault ol {
+  list-style: decimal;
+  padding-left: 1.25rem;
+  margin: 0 0 0.75rem;
+}
+
+.prose-vault code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+  background: var(--color-panel);
+  padding: 0.1em 0.3em;
+  border-radius: 0.25rem;
+}
+
+.prose-vault pre {
+  background: var(--color-panel);
+  border: 1px solid var(--color-edge);
+  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+  margin: 0 0 0.75rem;
+}
+
+.prose-vault a {
+  color: var(--color-accent);
+  text-decoration: underline;
+}
+
+.prose-vault .ProseMirror {
+  min-height: 12rem;
+}
+
+.prose-vault .ProseMirror-focused {
+  outline: none;
+}
+
+/* TipTap wraps content; keep it from breaking parent scroll constraints */
+.tiptap,
+.ProseMirror {
+  outline: none;
+}

@@ -36,5 +36,5 @@
     "vite": "^8.1.1",
     "vitest": "^4.1.10"
   },
-  "description": "ZeroTrust — encrypted personal vault"
+  "description": "Encrypted personal vault, browser-only, syncs to your Google Drive"
 }

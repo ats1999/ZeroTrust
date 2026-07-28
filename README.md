@@ -1,29 +1,59 @@
 # ZeroTrust
 
-Encrypted personal vault. See [CLAUDE.md](./CLAUDE.md) for architecture and phases.
+Encrypted personal vault for stuff you probably shouldn't leave in a Google Doc.
 
-## Develop
+## Why this exists
+
+Most of us store passwords and other sensitive info in Notion, Google Docs, Sheets, random wikis, whatever's handy. Bank details, AWS keys, Cloudflare logins, SMTP creds. We've always done it. It wasn't great before, but with AI in the picture it's worse.
+
+Companies are hoovering up user data (sometimes with consent, sometimes not) and feeding it to employees or third parties for training, research, whatever. That doc you shared with the team? The sheet with prod credentials? More people (and systems) can get at that data than you think. You only need one person with bad intentions.
+
+## Why ZeroTrust
+
+No server. The app runs in your browser and syncs to your Google Drive. Drive never sees the actual content, only encrypted blobs. Plaintext stays in memory while you're unlocked. We don't even put readable secrets in IndexedDB, just ciphertext.
+
+It's open source. Don't trust my deployment. Fork it, read the code, host it yourself on Vercel/Cloudflare/S3/wherever. Use your own Google OAuth app if you want.
+
+## Deploy your own
+
+Build is just static files:
+
+```bash
+npm run build
+# output in dist/
+```
+
+Host `dist/` anywhere that serves a SPA (Vercel, Cloudflare Pages, Netlify, S3 + CloudFront, etc.).
+
+You'll need a Google OAuth client:
+
+1. [Google Cloud Console](https://console.cloud.google.com/) → APIs & Services → Credentials → Create OAuth client ID → **Web application**
+2. **Authorized JavaScript origins**: your app URL(s), e.g. `http://localhost:5173` for dev and `https://vault.yourdomain.com` for prod
+3. Copy the client ID into `VITE_GOOGLE_CLIENT_ID` at build time (`.env.local` for dev, env var in your host's build settings for prod)
+4. Enable the **Google Drive API** for that project
+
+The app only asks for `drive.file` scope. It can read/write files it created in Drive, not your whole Drive.
+
+Data lands in a folder called `ZeroTrustVault` on the signed-in user's Drive.
+
+## Run it locally
 
 ```bash
 npm install
 npm run dev
 ```
 
-Google Drive is required (it is the only storage backend — there is no local-only
-mode). Create `.env.local`:
+You need Google Drive. There's no local-only mode. Put this in `.env.local`:
 
 ```bash
 VITE_GOOGLE_CLIENT_ID=your-oauth-client-id.apps.googleusercontent.com
 ```
 
-## Encryption architecture
+## How encryption works
 
-Everything except the vault's crypto header is encrypted **on-device** before it
-is ever written to disk or to Google Drive. Drive and the local IndexedDB cache
-only ever see ciphertext and opaque IDs — never plaintext content, the master
-password, or the raw vault key.
+Short version: everything is encrypted in the browser before it hits Drive or IndexedDB. Drive and the local cache only see ciphertext. Your master password never gets stored anywhere.
 
-### Key hierarchy
+### Key setup
 
 ```
 master password  (never stored, never leaves the device)
@@ -35,83 +65,57 @@ master password  (never stored, never leaves the device)
   encryptedVaultKey  (stored in vault/meta)
        │  AES-256-GCM  unwrap (needs KEK)
        ▼
-   Vault Key  (DEK, in memory only — encrypts/decrypts everything else)
+   Vault Key  (DEK, in memory only; encrypts/decrypts everything else)
 ```
 
-The password never directly encrypts data. It derives a **KEK** (key-encryption
-key) via Argon2id, which only unwraps a separate, randomly generated **Vault
-Key** (the actual data-encryption key). This indirection means the vault key
-itself never changes — only its wrapping — which is what would let a future
-"change master password" feature re-wrap one small key instead of
-re-encrypting the whole vault.
+Your password doesn't encrypt the vault directly. Argon2id turns it into a KEK, which unwraps a separate random Vault Key (the thing that actually encrypts your data). That way changing the master password later is just re-wrapping one key, not re-encrypting the whole vault.
 
-- **KDF:** Argon2id, `memorySize: 19456 KiB`, `iterations: 2`, `parallelism: 1`,
-  16-byte random salt per vault (`src/crypto/kdf.ts`).
-- **Vault Key:** random 256 bits (`crypto.getRandomValues`), generated once per
-  vault (`src/crypto/keys.ts`).
-- **Wrap/unwrap and all content encryption:** AES-256-GCM via Web Crypto
-  (`crypto.subtle`), a fresh random 12-byte nonce per encryption call
-  (`src/crypto/encrypt.ts`). GCM is authenticated — corrupted or tampered
-  ciphertext fails to decrypt rather than returning garbage.
+- **KDF:** Argon2id, `memorySize: 19456 KiB`, `iterations: 2`, `parallelism: 1`, 16-byte salt per vault (`src/crypto/kdf.ts`)
+- **Vault Key:** 256 random bits, once per vault (`src/crypto/keys.ts`)
+- **Everything else:** AES-256-GCM via Web Crypto, fresh 12-byte nonce per encrypt (`src/crypto/encrypt.ts`). Tampered ciphertext just fails to decrypt.
 
-### What's plaintext vs encrypted
+### What's encrypted vs not
 
-`vault/meta` is the one object stored without content encryption, because
-unlocking needs to read it before any key exists. It only holds:
+`vault/meta` is the only thing stored without content encryption. You need to read it to unlock. It has:
 
 - `formatVersion`, KDF params (algorithm, salt, iterations, …)
-- `encryptedVaultKey` — the wrapped Vault Key (itself AES-GCM ciphertext, so
-  this file leaks no usable key material on its own)
+- `encryptedVaultKey`: wrapped vault key (already encrypted, useless without your password)
 
-Every other object (folders, secrets, versions, attachment metadata) is
-encrypted with the Vault Key before being handed to storage
-(`EncryptedStorageProvider`, `src/storage/EncryptedStorageProvider.ts`) as a
-JSON envelope:
+Folders, secrets, versions, attachment metadata: all encrypted before storage (`EncryptedStorageProvider`) as:
 
 ```json
 { "formatVersion": 1, "nonce": "<base64>", "ciphertext": "<base64>" }
 ```
 
-### Attachments (chunked)
+### Attachments
 
-Attachment bytes are too large to encrypt as one buffer, so they're split into
-512 KiB chunks, each independently AES-GCM encrypted with its own nonce, and
-stored as one envelope:
+Big files get split into 512 KiB chunks. Each chunk gets its own AES-GCM encrypt + nonce, bundled into one envelope:
 
 ```json
 { "formatVersion": 1, "kind": "chunked", "chunks": [ { "nonce": "...", "ciphertext": "..." }, ... ] }
 ```
 
-Reading an attachment decrypts each chunk and concatenates them back in order.
+Download decrypts chunk by chunk and stitches them back together.
 
-### Create / unlock flow
+### Create / unlock
 
-**Create vault:** generate a random salt → derive KEK from the chosen password
-→ generate a random Vault Key → wrap it with the KEK → write
-`{formatVersion, kdf, encryptedVaultKey}` to `vault/meta` → zero the KEK bytes.
+**Create:** random salt → derive KEK from password → generate Vault Key → wrap it → write `{formatVersion, kdf, encryptedVaultKey}` to `vault/meta` → wipe KEK from memory.
 
-**Unlock:** read `vault/meta` → re-derive the KEK from the entered password and
-stored salt/params → attempt to unwrap `encryptedVaultKey`. A wrong password
-fails GCM authentication during unwrap, which the UI reports as "Incorrect
-master password." On success the Vault Key is held only in memory for the
-session; **Lock** zeroes it out (`vaultKey.fill(0)`).
+**Unlock:** read `vault/meta` → derive KEK again → try to unwrap `encryptedVaultKey`. Wrong password = GCM auth failure = "Incorrect master password." Right password = Vault Key stays in memory until you hit Lock (`vaultKey.fill(0)`).
 
-### Storage path
+### Where data goes
 
 ```
 VaultEngine
-   → EncryptedStorageProvider   (encrypts/decrypts with the in-memory Vault Key)
-      → MirrorStorageProvider   (writes: Google Drive first, then local cache)
+   → EncryptedStorageProvider   (encrypt/decrypt with in-memory Vault Key)
+      → MirrorStorageProvider   (write: Drive first, then local cache)
          → GoogleDriveProvider  (source of truth)
-         → LocalStorageProvider (IndexedDB cache; reads are served from here)
+         → LocalStorageProvider (IndexedDB cache; reads come from here)
 ```
 
-Reads are served from the local IndexedDB cache; writes go to Drive first and
-only land in the local cache after Drive confirms them, so Drive is always the
-authoritative copy. See [CLAUDE.md](./CLAUDE.md) for the rest of the app
-architecture.
+Reads prefer the local cache. Writes go to Drive first; the cache updates only after Drive confirms. Drive is the source of truth.
 
-## Check
+## Before you push
 
 ```bash
 npm run lint

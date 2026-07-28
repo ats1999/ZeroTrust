@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ChevronLeft, Trash2, RotateCcw, History, Save } from 'lucide-react'
+import { ChevronLeft, Trash2, History, Save } from 'lucide-react'
 import type { SecretVersion, TiptapDocument } from '@/models'
 import { SecretEditor } from '@/editor/SecretEditor'
 import { attachmentIdsFromDocument } from '@/editor/attachmentIds'
@@ -19,7 +19,6 @@ export function EditorPane({ secretId, onBack, showBack, onTrashed }: EditorPane
     getEffectiveVersion,
     saveSecret,
     trashSecret,
-    restoreSecret,
     permanentlyDeleteSecret,
     addAttachment,
     getAttachmentBlob,
@@ -193,14 +192,6 @@ export function EditorPane({ secretId, onBack, showBack, onTrashed }: EditorPane
           </button>
         ) : secret.status === 'trashed' ? (
           <>
-            <button
-              type="button"
-              onClick={() => void restoreSecret(secret.id)}
-              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-ink hover:bg-panel-hover"
-            >
-              <RotateCcw className="size-4" />
-              Restore
-            </button>
             <button
               type="button"
               onClick={() => {

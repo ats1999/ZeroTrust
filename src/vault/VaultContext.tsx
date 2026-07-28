@@ -53,7 +53,6 @@ type VaultContextValue = {
   restoreVersion: (secretId: string, versionId: string) => Promise<void>
   listHistory: (secretId: string) => Promise<SecretVersion[]>
   trashSecret: (secretId: string) => Promise<void>
-  restoreSecret: (secretId: string) => Promise<void>
   permanentlyDeleteSecret: (secretId: string) => Promise<void>
   addAttachment: (secretId: string, file: File) => Promise<Attachment>
   getAttachmentBlob: (attachmentId: string) => Promise<ArrayBuffer | null>
@@ -247,9 +246,6 @@ export function VaultProvider({ children }: { children: ReactNode }) {
       listHistory: async (secretId) => ensure().listHistory(secretId),
       trashSecret: async (secretId) => {
         await mutate((e) => e.setSecretStatus(secretId, 'trashed'))
-      },
-      restoreSecret: async (secretId) => {
-        await mutate((e) => e.setSecretStatus(secretId, 'active'))
       },
       permanentlyDeleteSecret: async (secretId) => {
         await mutate((e) => e.permanentlyDeleteSecret(secretId))

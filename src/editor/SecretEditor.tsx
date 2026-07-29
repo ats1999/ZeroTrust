@@ -11,6 +11,7 @@ import {
   Code2,
   Link as LinkIcon,
   Paperclip,
+  Loader2,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 import type { TiptapDocument } from '@/models'
@@ -24,6 +25,7 @@ type SecretEditorProps = {
   getAttachmentBlob: (attachmentId: string) => Promise<ArrayBuffer | null>
   onRemoveAttachment: (attachmentId: string) => void
   readOnly?: boolean
+  attaching?: boolean
 }
 
 export function SecretEditor({
@@ -33,6 +35,7 @@ export function SecretEditor({
   getAttachmentBlob,
   onRemoveAttachment,
   readOnly,
+  attaching,
 }: SecretEditorProps) {
   const fileRef = useRef<HTMLInputElement>(null)
   const editor = useEditor({
@@ -151,14 +154,18 @@ export function SecretEditor({
             <ToolbarButton active={editor.isActive('link')} onClick={setLink} label="Link">
               <LinkIcon className="size-4" />
             </ToolbarButton>
-            <ToolbarButton onClick={() => fileRef.current?.click()} label="Attach">
-              <Paperclip className="size-4" />
+            <ToolbarButton
+              onClick={() => fileRef.current?.click()}
+              label="Attach"
+              disabled={attaching}
+            >
+              {attaching ? <Loader2 className="size-4 animate-spin" /> : <Paperclip className="size-4" />}
             </ToolbarButton>
             <input
               ref={fileRef}
               type="file"
-              accept="image/*,application/pdf,*/*"
               className="hidden"
+              disabled={attaching}
               onChange={(e) => {
                 const file = e.target.files?.[0]
                 e.target.value = ''
@@ -180,11 +187,13 @@ function ToolbarButton({
   onClick,
   active,
   label,
+  disabled,
 }: {
   children: ReactNode
   onClick: () => void
   active?: boolean
   label: string
+  disabled?: boolean
 }) {
   return (
     <button
@@ -192,7 +201,8 @@ function ToolbarButton({
       title={label}
       aria-label={label}
       onClick={onClick}
-      className={`rounded-md p-1.5 ${
+      disabled={disabled}
+      className={`rounded-md p-1.5 disabled:cursor-not-allowed disabled:opacity-40 ${
         active ? 'bg-accent/15 text-accent' : 'text-muted hover:bg-panel-hover hover:text-ink'
       }`}
     >

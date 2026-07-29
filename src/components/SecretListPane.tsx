@@ -19,8 +19,9 @@ export function SecretListPane({
   onBack,
   showBack,
 }: SecretListPaneProps) {
-  const { folders, secrets, versions, createSecret } = useVault()
+  const { folders, secrets, versions, createSecret, saveSecret } = useVault()
   const [creating, setCreating] = useState(false)
+  const [renamingSecretId, setRenamingSecretId] = useState<string | null>(null)
 
   const folder = folderId ? folders.find((f) => f.id === folderId) : null
   const title = trashMode ? 'Trash' : (folder?.name ?? 'Select a folder')
@@ -38,12 +39,26 @@ export function SecretListPane({
 
   const handleCreate = async () => {
     if (!folderId || trashMode) return
+    const name = window.prompt('Secret name')
+    if (!name?.trim()) return
     setCreating(true)
     try {
-      const created = await createSecret(folderId)
+      const created = await createSecret(folderId, name.trim())
       onSelectSecret(created.secret.id)
     } finally {
       setCreating(false)
+    }
+  }
+
+  const handleRename = async (secretId: string, currentTitle: string) => {
+    if (trashMode) return
+    const name = window.prompt('Rename secret', currentTitle)
+    if (!name?.trim() || name.trim() === currentTitle) return
+    setRenamingSecretId(secretId)
+    try {
+      await saveSecret(secretId, { title: name.trim() })
+    } finally {
+      setRenamingSecretId(null)
     }
   }
 
@@ -94,17 +109,21 @@ export function SecretListPane({
         )}
         {visible.map(({ secret, title: secretTitle }) => {
           const selected = selectedSecretId === secret.id
+          const renaming = renamingSecretId === secret.id
           return (
             <li key={secret.id}>
               <button
                 type="button"
                 onClick={() => onSelectSecret(secret.id)}
-                className={`mb-0.5 flex w-full rounded-md px-3 py-2.5 text-left text-sm transition ${
+                onDoubleClick={() => void handleRename(secret.id, secretTitle)}
+                disabled={renaming}
+                className={`mb-0.5 flex w-full items-center gap-2 rounded-md px-3 py-2.5 text-left text-sm transition disabled:opacity-50 ${
                   selected
                     ? 'bg-accent/15 text-ink ring-1 ring-accent/30'
                     : 'text-ink hover:bg-panel-hover'
                 }`}
               >
+                {renaming && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted" />}
                 <span className="truncate">{secretTitle}</span>
               </button>
             </li>

@@ -3,7 +3,15 @@ import { MemoryStorageProvider } from '@/storage/MemoryStorageProvider'
 import { EncryptedStorageProvider } from '@/storage/EncryptedStorageProvider'
 import { VaultEngine } from '@/vault/VaultEngine'
 import { emptyDocument } from '@/models'
-import { createVaultCrypto, encryptBytes, decryptBytes, utf8Encode, utf8Decode } from '@/crypto'
+import {
+  createVaultCrypto,
+  encryptBytes,
+  decryptBytes,
+  utf8Encode,
+  utf8Decode,
+  unlockVaultKeyWithRecovery,
+  RECOVERY_CODE_COUNT,
+} from '@/crypto'
 
 describe('crypto', () => {
   it('round-trips AES-GCM payload', async () => {
@@ -11,6 +19,18 @@ describe('crypto', () => {
     const encrypted = await encryptBytes(vaultKey, utf8Encode('secret text'))
     const plain = await decryptBytes(vaultKey, encrypted)
     expect(utf8Decode(plain)).toBe('secret text')
+  })
+
+  it(`creates exactly ${RECOVERY_CODE_COUNT} recovery codes that unlock the vault key`, async () => {
+    const { header, vaultKey, recoveryCodes } = await createVaultCrypto('test-password-123')
+    expect(header.recoveryCodes).toHaveLength(RECOVERY_CODE_COUNT)
+    expect(recoveryCodes).toHaveLength(RECOVERY_CODE_COUNT)
+    expect(new Set(recoveryCodes).size).toBe(RECOVERY_CODE_COUNT)
+    for (const code of recoveryCodes) {
+      expect(code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/)
+      const fromRecovery = await unlockVaultKeyWithRecovery(code, header)
+      expect(fromRecovery).toEqual(vaultKey)
+    }
   })
 })
 
@@ -71,5 +91,44 @@ describe('VaultEngine', () => {
     expect((await engine.getSecret(secret.id)).status).toBe('trashed')
     await engine.permanentlyDeleteSecret(secret.id)
     await expect(engine.getSecret(secret.id)).rejects.toThrow()
+  })
+})
+
+describe('VaultEngine recovery', () => {
+  it('unlocks with any of the five recovery codes', async () => {
+    const memory = new MemoryStorageProvider()
+    const encrypted = new EncryptedStorageProvider(memory)
+    const eng = new VaultEngine(encrypted, 'device-test')
+    const { recoveryCodes } = await eng.createVault('test-password-123', 'Recovery Vault')
+    expect(recoveryCodes).toHaveLength(RECOVERY_CODE_COUNT)
+    eng.lock()
+    await eng.unlockWithRecovery(recoveryCodes[2]!)
+    const snap = await eng.load()
+    expect(snap.vault.name).toBe('Recovery Vault')
+  })
+})
+
+describe('VaultEngine security', () => {
+  it('changes master password and unlocks with the new one', async () => {
+    const memory = new MemoryStorageProvider()
+    const encrypted = new EncryptedStorageProvider(memory)
+    const eng = new VaultEngine(encrypted, 'device-test')
+    await eng.createVault('old-password-123', 'Security Vault')
+    await eng.changeMasterPassword('old-password-123', 'new-password-456')
+    eng.lock()
+    await eng.unlock('new-password-456')
+    await expect(eng.unlock('old-password-123')).rejects.toThrow()
+  })
+
+  it('regenerates recovery codes and invalidates old ones', async () => {
+    const memory = new MemoryStorageProvider()
+    const encrypted = new EncryptedStorageProvider(memory)
+    const eng = new VaultEngine(encrypted, 'device-test')
+    const { recoveryCodes: original } = await eng.createVault('test-password-123', 'Recovery')
+    const newCodes = await eng.regenerateRecoveryCodes('test-password-123')
+    expect(newCodes).toHaveLength(RECOVERY_CODE_COUNT)
+    eng.lock()
+    await expect(eng.unlockWithRecovery(original[0]!)).rejects.toThrow()
+    await eng.unlockWithRecovery(newCodes[1]!)
   })
 })

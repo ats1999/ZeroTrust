@@ -8,7 +8,11 @@ declare global {
           initTokenClient: (config: {
             client_id: string
             scope: string
-            callback: (resp: { access_token?: string; error?: string }) => void
+            callback: (resp: {
+              access_token?: string
+              error?: string
+              expires_in?: number
+            }) => void
           }) => { requestAccessToken: (opts?: { prompt?: string }) => void }
         }
       }
@@ -25,6 +29,8 @@ type DriveFile = {
 const FOLDER_MIME = 'application/vnd.google-apps.folder'
 const APP_FOLDER = 'ZeroTrustVault'
 const SCOPE = 'https://www.googleapis.com/auth/drive.file'
+/** Refresh token this many ms before Google reports expiry. */
+const TOKEN_EXPIRY_BUFFER_MS = 60_000
 
 /**
  * Google Drive StorageProvider. Requires `VITE_GOOGLE_CLIENT_ID`.
@@ -32,6 +38,8 @@ const SCOPE = 'https://www.googleapis.com/auth/drive.file'
  */
 export class GoogleDriveProvider implements StorageProvider {
   private accessToken: string | null = null
+  private tokenExpiresAt = 0
+  private connectInFlight: Promise<void> | null = null
   private rootFolderId: string | null = null
   private readonly clientId: string
   private pathToFileId = new Map<string, string>()
@@ -48,21 +56,27 @@ export class GoogleDriveProvider implements StorageProvider {
   }
 
   isConnected(): boolean {
-    return Boolean(this.accessToken)
+    return Boolean(this.accessToken) && Date.now() < this.tokenExpiresAt - TOKEN_EXPIRY_BUFFER_MS
   }
 
   async connect(): Promise<void> {
-    if (!this.clientId) {
-      throw new Error('Set VITE_GOOGLE_CLIENT_ID to enable Google Drive')
+    if (this.isConnected()) return
+    if (this.connectInFlight) {
+      await this.connectInFlight
+      return
     }
-    await this.loadGis()
-    this.accessToken = await this.requestToken()
-    this.rootFolderId = await this.ensureAppFolder()
-    await this.rebuildIndex()
+    this.connectInFlight = this.doConnect()
+    try {
+      await this.connectInFlight
+    } finally {
+      this.connectInFlight = null
+    }
   }
 
   disconnect(): void {
     this.accessToken = null
+    this.tokenExpiresAt = 0
+    this.connectInFlight = null
     this.rootFolderId = null
     this.pathToFileId.clear()
     this.contentCache.clear()
@@ -82,9 +96,9 @@ export class GoogleDriveProvider implements StorageProvider {
     if (cached) return cached
     const fileId = this.pathToFileId.get(id) ?? (await this.findFileId(id))
     if (!fileId) return null
-    const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, {
-      headers: this.authHeaders(),
-    })
+    const res = await this.fetchWithAuth(
+      `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
+    )
     if (res.status === 404) return null
     if (!res.ok) throw new Error(`Drive get failed: ${res.status}`)
     const buf = await res.arrayBuffer()
@@ -96,14 +110,11 @@ export class GoogleDriveProvider implements StorageProvider {
     this.assertReady()
     const existing = this.pathToFileId.get(id) ?? (await this.findFileId(id))
     if (existing) {
-      const res = await fetch(
+      const res = await this.fetchWithAuth(
         `https://www.googleapis.com/upload/drive/v3/files/${existing}?uploadType=media`,
         {
           method: 'PATCH',
-          headers: {
-            ...this.authHeaders(),
-            'Content-Type': 'application/octet-stream',
-          },
+          headers: { 'Content-Type': 'application/octet-stream' },
           body: data,
         },
       )
@@ -128,13 +139,9 @@ export class GoogleDriveProvider implements StorageProvider {
       ],
       { type: `multipart/related; boundary=${boundary}` },
     )
-    const res = await fetch(
+    const res = await this.fetchWithAuth(
       'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name',
-      {
-        method: 'POST',
-        headers: this.authHeaders(),
-        body,
-      },
+      { method: 'POST', body },
     )
     if (!res.ok) throw new Error(`Drive create failed: ${res.status}`)
     const file = (await res.json()) as DriveFile
@@ -146,9 +153,8 @@ export class GoogleDriveProvider implements StorageProvider {
     this.assertReady()
     const fileId = this.pathToFileId.get(id) ?? (await this.findFileId(id))
     if (!fileId) return
-    const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}`, {
+    const res = await this.fetchWithAuth(`https://www.googleapis.com/drive/v3/files/${fileId}`, {
       method: 'DELETE',
-      headers: this.authHeaders(),
     })
     if (!res.ok && res.status !== 404) throw new Error(`Drive delete failed: ${res.status}`)
     this.pathToFileId.delete(id)
@@ -159,6 +165,16 @@ export class GoogleDriveProvider implements StorageProvider {
     this.assertReady()
     await this.ensureIndex()
     return [...this.pathToFileId.keys()].filter((k) => k.startsWith(prefix)).sort()
+  }
+
+  private async doConnect(): Promise<void> {
+    if (!this.clientId) {
+      throw new Error('Set VITE_GOOGLE_CLIENT_ID to enable Google Drive')
+    }
+    await this.loadGis()
+    this.accessToken = await this.requestToken()
+    this.rootFolderId = await this.ensureAppFolder()
+    await this.rebuildIndex()
   }
 
   private async ensureIndex(): Promise<void> {
@@ -175,6 +191,24 @@ export class GoogleDriveProvider implements StorageProvider {
     return { Authorization: `Bearer ${this.accessToken}` }
   }
 
+  private async fetchWithAuth(
+    url: string,
+    init: RequestInit = {},
+    retried = false,
+  ): Promise<Response> {
+    const res = await fetch(url, {
+      ...init,
+      headers: { ...this.authHeaders(), ...(init.headers as Record<string, string>) },
+    })
+    if (res.status === 401 && !retried) {
+      this.accessToken = null
+      this.tokenExpiresAt = 0
+      await this.connect()
+      return this.fetchWithAuth(url, init, true)
+    }
+    return res
+  }
+
   private async loadGis(): Promise<void> {
     if (window.google?.accounts?.oauth2) return
     await new Promise<void>((resolve, reject) => {
@@ -188,37 +222,41 @@ export class GoogleDriveProvider implements StorageProvider {
   }
 
   private requestToken(): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const client = window.google!.accounts.oauth2.initTokenClient({
-        client_id: this.clientId,
-        scope: SCOPE,
-        callback: (resp) => {
-          if (resp.error || !resp.access_token) {
-            reject(new Error(resp.error ?? 'OAuth failed'))
-            return
-          }
-          resolve(resp.access_token)
-        },
+    const request = (prompt: '' | 'consent') =>
+      new Promise<string>((resolve, reject) => {
+        const client = window.google!.accounts.oauth2.initTokenClient({
+          client_id: this.clientId,
+          scope: SCOPE,
+          callback: (resp) => {
+            if (resp.error || !resp.access_token) {
+              reject(new Error(resp.error ?? 'OAuth failed'))
+              return
+            }
+            const expiresIn = resp.expires_in ?? 3600
+            this.tokenExpiresAt = Date.now() + expiresIn * 1000
+            resolve(resp.access_token)
+          },
+        })
+        client.requestAccessToken({ prompt })
       })
-      client.requestAccessToken({ prompt: '' })
-    })
+
+    return request('').catch(() => request('consent'))
   }
 
   private async ensureAppFolder(): Promise<string> {
     const q = encodeURIComponent(
       `name='${APP_FOLDER}' and mimeType='${FOLDER_MIME}' and trashed=false`,
     )
-    const res = await fetch(
+    const res = await this.fetchWithAuth(
       `https://www.googleapis.com/drive/v3/files?q=${q}&spaces=drive&fields=files(id,name)`,
-      { headers: this.authHeaders() },
     )
     if (!res.ok) throw new Error('Failed to query Drive folder')
     const data = (await res.json()) as { files: DriveFile[] }
     if (data.files[0]) return data.files[0].id
 
-    const create = await fetch('https://www.googleapis.com/drive/v3/files', {
+    const create = await this.fetchWithAuth('https://www.googleapis.com/drive/v3/files', {
       method: 'POST',
-      headers: { ...this.authHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: APP_FOLDER, mimeType: FOLDER_MIME }),
     })
     if (!create.ok) throw new Error('Failed to create Drive folder')
@@ -237,18 +275,14 @@ export class GoogleDriveProvider implements StorageProvider {
         pageSize: '1000',
       })
       if (pageToken) params.set('pageToken', pageToken)
-      const res = await fetch(`https://www.googleapis.com/drive/v3/files?${params}`, {
-        headers: this.authHeaders(),
-      })
+      const res = await this.fetchWithAuth(`https://www.googleapis.com/drive/v3/files?${params}`)
       if (!res.ok) throw new Error('Failed to list Drive files')
       const data = (await res.json()) as {
         nextPageToken?: string
         files: (DriveFile & { appProperties?: { vaultPath?: string } })[]
       }
       for (const file of data.files) {
-        const path =
-          file.appProperties?.vaultPath ??
-          decodeURIComponent(file.name)
+        const path = file.appProperties?.vaultPath ?? decodeURIComponent(file.name)
         this.pathToFileId.set(path, file.id)
       }
       pageToken = data.nextPageToken

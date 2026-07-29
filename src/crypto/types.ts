@@ -13,10 +13,25 @@ export type WrappedKey = {
   nonce: string // base64
 }
 
+export type RecoveryCrypto = {
+  kdf: KdfParams
+  encryptedVaultKey: WrappedKey
+}
+
+export type RecoveryCodeEntry = {
+  id: string
+  kdf: KdfParams
+  encryptedVaultKey: WrappedKey
+}
+
 export type VaultCryptoHeader = {
   formatVersion: 1
   kdf: KdfParams
   encryptedVaultKey: WrappedKey
+  /** Legacy single recovery wrap (vaults created before multi-code support). */
+  recovery?: RecoveryCrypto
+  /** Five independent recovery wraps — any one unlocks the vault. */
+  recoveryCodes?: RecoveryCodeEntry[]
 }
 
 export type EncryptedPayload = {

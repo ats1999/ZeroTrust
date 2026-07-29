@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
-import { FolderPlus, Trash2, Lock, Search, LogOut, Loader2 } from 'lucide-react'
+import { FolderPlus, Trash2, Lock, Search, LogOut, Loader2, Settings } from 'lucide-react'
 import { listFolders } from '@/vault/folderTree'
 import { useVault } from '@/vault/VaultContext'
+import { SecuritySettingsModal } from '@/components/SecuritySettingsModal'
 
 type FolderPaneProps = {
   selectedFolderId: string | null
@@ -29,10 +30,14 @@ export function FolderPane({
     lock,
     search,
     logout,
+    changeMasterPassword,
+    regenerateRecoveryCodes,
   } = useVault()
 
   const [query, setQuery] = useState('')
   const [creating, setCreating] = useState(false)
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null)
+  const [securityOpen, setSecurityOpen] = useState(false)
   const tree = listFolders(folders)
   const hits = useMemo(() => search(query), [search, query])
 
@@ -51,7 +56,12 @@ export function FolderPane({
   const handleRename = async (folderId: string, currentName: string) => {
     const name = window.prompt('Rename folder', currentName)
     if (!name?.trim() || name.trim() === currentName) return
-    await renameFolder(folderId, name)
+    setRenamingFolderId(folderId)
+    try {
+      await renameFolder(folderId, name)
+    } finally {
+      setRenamingFolderId(null)
+    }
   }
 
   const handleDelete = async (folderId: string, folderName: string) => {
@@ -81,6 +91,14 @@ export function FolderPane({
             <p className="mt-0.5 text-xs text-muted">ZeroTrust</p>
           </div>
           <div className="flex gap-1">
+            <button
+              type="button"
+              onClick={() => setSecurityOpen(true)}
+              className="rounded-md p-1.5 text-muted hover:bg-panel-hover hover:text-ink"
+              title="Security settings"
+            >
+              <Settings className="size-4" />
+            </button>
             <button
               type="button"
               onClick={lock}
@@ -139,18 +157,25 @@ export function FolderPane({
           <ul className="space-y-0.5">
             {tree.map((folder) => {
               const selected = !trashSelected && selectedFolderId === folder.id
+              const renaming = renamingFolderId === folder.id
               return (
                 <li key={folder.id} className="group relative">
                   <button
                     type="button"
                     onClick={() => onSelectFolder(folder.id)}
                     onDoubleClick={() => void handleRename(folder.id, folder.name)}
-                    className={`flex w-full items-center rounded-md px-3 py-2 pr-8 text-left text-sm transition ${
+                    disabled={renaming}
+                    className={`flex w-full items-center gap-2 rounded-md px-3 py-2 pr-8 text-left text-sm transition disabled:opacity-50 ${
                       selected
                         ? 'bg-accent text-accent-fg'
                         : 'text-ink hover:bg-panel-hover'
                     }`}
                   >
+                    {renaming && (
+                      <Loader2
+                        className={`size-3.5 shrink-0 animate-spin ${selected ? 'text-accent-fg' : 'text-muted'}`}
+                      />
+                    )}
                     {folder.name}
                   </button>
                   <button
@@ -201,6 +226,14 @@ export function FolderPane({
           Trash
         </button>
       </div>
+
+      {securityOpen && (
+        <SecuritySettingsModal
+          onClose={() => setSecurityOpen(false)}
+          onChangePassword={changeMasterPassword}
+          onRegenerateRecoveryCodes={regenerateRecoveryCodes}
+        />
+      )}
     </aside>
   )
 }

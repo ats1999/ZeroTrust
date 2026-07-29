@@ -24,6 +24,8 @@ import {
 import { VaultEngine, type VaultSnapshot } from './VaultEngine'
 import { searchVault, type SearchHit } from './search'
 import { LockScreen } from '@/components/LockScreen'
+import { RecoveryCodeModal } from '@/components/RecoveryCodeModal'
+import { GitHubLink } from '@/components/GitHubLink'
 import { clearAttachmentUrlCache } from '@/editor/attachmentBlobCache'
 import { createId } from '@/utils/id'
 
@@ -58,6 +60,8 @@ type VaultContextValue = {
   getAttachmentBlob: (attachmentId: string) => Promise<ArrayBuffer | null>
   getEffectiveVersion: (secretId: string) => SecretVersion | null
   search: (query: string) => SearchHit[]
+  changeMasterPassword: (currentPassword: string, newPassword: string) => Promise<void>
+  regenerateRecoveryCodes: (currentPassword: string) => Promise<string[]>
 }
 
 const VaultContext = createContext<VaultContextValue | null>(null)
@@ -87,6 +91,8 @@ export function VaultProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null)
   const [snapshot, setSnapshot] = useState<VaultSnapshot | null>(null)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+  const [pendingRecoveryCodes, setPendingRecoveryCodes] = useState<string[] | null>(null)
+  const [recoveryCodesRegenerated, setRecoveryCodesRegenerated] = useState(false)
 
   // On load: figure out whether a vault already exists in the local cache.
   // If so, skip Connect/Loading entirely and go straight to Unlock.
@@ -185,14 +191,16 @@ export function VaultProvider({ children }: { children: ReactNode }) {
     setError(null)
     try {
       if (!hasVault) {
-        await ensureConnected() // creating writes through to Drive
-        await boot.engine.createVault(password, vaultName ?? 'Vault')
+        await ensureConnected()
+        const { recoveryCodes } = await boot.engine.createVault(password, vaultName ?? 'Vault')
         setHasVault(true)
+        setPendingRecoveryCodes(recoveryCodes)
+        await refresh()
       } else {
         await boot.engine.unlock(password)
+        await refresh()
+        setUnlocked(true)
       }
-      await refresh()
-      setUnlocked(true)
     } catch (err) {
       const message =
         err instanceof Error && /OperationError|decrypt|unwrap/i.test(err.message)
@@ -205,6 +213,33 @@ export function VaultProvider({ children }: { children: ReactNode }) {
     } finally {
       setBusy(false)
     }
+  }
+
+  const handleRecoveryUnlock = async (recoveryCode: string) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await boot.engine.unlockWithRecovery(recoveryCode)
+      await refresh()
+      setUnlocked(true)
+    } catch (err) {
+      const message =
+        err instanceof Error && /OperationError|decrypt|unwrap/i.test(err.message)
+          ? 'Incorrect recovery code'
+          : err instanceof Error
+            ? err.message
+            : 'Recovery unlock failed'
+      setError(message)
+      throw new Error(message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const confirmRecoveryCodes = () => {
+    setPendingRecoveryCodes(null)
+    setRecoveryCodesRegenerated(false)
+    if (!unlocked) setUnlocked(true)
   }
 
   const value = useMemo<VaultContextValue>(() => {
@@ -276,6 +311,15 @@ export function VaultProvider({ children }: { children: ReactNode }) {
           attachments: snapshot.attachments,
         })
       },
+      changeMasterPassword: async (currentPassword, newPassword) => {
+        await mutate((e) => e.changeMasterPassword(currentPassword, newPassword))
+      },
+      regenerateRecoveryCodes: async (currentPassword) => {
+        const codes = await mutate((e) => e.regenerateRecoveryCodes(currentPassword))
+        setRecoveryCodesRegenerated(true)
+        setPendingRecoveryCodes(codes)
+        return codes
+      },
     }
   }, [boot, ensureConnected, error, lock, logout, refresh, snapshot, unlocked])
 
@@ -287,6 +331,7 @@ export function VaultProvider({ children }: { children: ReactNode }) {
           Google Drive is required. Set <code className="text-ink">VITE_GOOGLE_CLIENT_ID</code> in
           your environment to continue.
         </p>
+        <GitHubLink />
       </div>
     )
   }
@@ -315,6 +360,7 @@ export function VaultProvider({ children }: { children: ReactNode }) {
             </div>
             <p className="mt-1.5 text-xs text-muted">Loading vault… {pct}%</p>
           </div>
+          <GitHubLink />
         </div>
       )
     }
@@ -336,7 +382,18 @@ export function VaultProvider({ children }: { children: ReactNode }) {
             Connect Google Drive
           </button>
           {error && <p className="max-w-sm text-xs text-danger">{error}</p>}
+          <GitHubLink className="mt-2" />
         </div>
+      )
+    }
+
+    if (pendingRecoveryCodes) {
+      return (
+        <RecoveryCodeModal
+          recoveryCodes={pendingRecoveryCodes}
+          onConfirm={confirmRecoveryCodes}
+          regenerated={recoveryCodesRegenerated}
+        />
       )
     }
 
@@ -346,6 +403,7 @@ export function VaultProvider({ children }: { children: ReactNode }) {
         busy={busy}
         error={error}
         onSubmit={handleAuth}
+        onRecoveryUnlock={hasVault ? handleRecoveryUnlock : undefined}
         onReset={hasVault ? logout : undefined}
       />
     )
@@ -354,6 +412,13 @@ export function VaultProvider({ children }: { children: ReactNode }) {
   return (
     <VaultContext.Provider value={value}>
       <div className="h-full min-h-0">{children}</div>
+      {pendingRecoveryCodes && (
+        <RecoveryCodeModal
+          recoveryCodes={pendingRecoveryCodes}
+          onConfirm={confirmRecoveryCodes}
+          regenerated={recoveryCodesRegenerated}
+        />
+      )}
     </VaultContext.Provider>
   )
 }

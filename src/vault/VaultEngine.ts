@@ -9,7 +9,15 @@ import {
   type Vault,
 } from '@/models'
 import type { EncryptedStorageProvider } from '@/storage/EncryptedStorageProvider'
-import { createVaultCrypto, unlockVaultKey, type VaultKeyBytes } from '@/crypto'
+import {
+  createRecoveryCodeWraps,
+  createVaultCrypto,
+  hasRecoveryCodes,
+  rewrapVaultKeyWithPassword,
+  unlockVaultKey,
+  unlockVaultKeyWithRecovery,
+  type VaultKeyBytes,
+} from '@/crypto'
 import { createId, decodeJson, encodeJson, now } from '@/utils/id'
 
 const PATHS = {
@@ -68,11 +76,14 @@ export class VaultEngine {
     }
   }
 
-  async createVault(password: string, vaultName = 'Vault'): Promise<{ vaultKey: VaultKeyBytes; snapshot: VaultSnapshot }> {
+  async createVault(
+    password: string,
+    vaultName = 'Vault',
+  ): Promise<{ vaultKey: VaultKeyBytes; recoveryCodes: string[]; snapshot: VaultSnapshot }> {
     if (await this.exists()) {
       throw new Error('Vault already exists')
     }
-    const { header, vaultKey } = await createVaultCrypto(password)
+    const { header, vaultKey, recoveryCodes } = await createVaultCrypto(password)
     this.storage.setVaultKey(vaultKey)
     const ts = now()
     const vault: Vault = {
@@ -84,7 +95,7 @@ export class VaultEngine {
       updatedAt: ts,
     }
     await this.storage.put(PATHS.vault, encodeJson(vault))
-    return { vaultKey, snapshot: await this.load() }
+    return { vaultKey, recoveryCodes, snapshot: await this.load() }
   }
 
   async unlock(password: string): Promise<VaultKeyBytes> {
@@ -97,6 +108,46 @@ export class VaultEngine {
     const vaultKey = await unlockVaultKey(password, vault.crypto)
     this.storage.setVaultKey(vaultKey)
     return vaultKey
+  }
+
+  async unlockWithRecovery(recoveryCode: string): Promise<VaultKeyBytes> {
+    const vault = await this.readVaultMeta()
+    if (!vault.crypto || !hasRecoveryCodes(vault.crypto)) {
+      throw new Error('This vault has no recovery code')
+    }
+    const vaultKey = await unlockVaultKeyWithRecovery(recoveryCode, vault.crypto)
+    this.storage.setVaultKey(vaultKey)
+    return vaultKey
+  }
+
+  async changeMasterPassword(currentPassword: string, newPassword: string): Promise<void> {
+    if (newPassword.length < 8) {
+      throw new Error('New password must be at least 8 characters')
+    }
+    const { vault, vaultKey } = await this.verifyMasterPassword(currentPassword)
+    const { kdf, encryptedVaultKey } = await rewrapVaultKeyWithPassword(vaultKey, newPassword)
+    vault.crypto = {
+      ...vault.crypto,
+      kdf,
+      encryptedVaultKey,
+    }
+    await this.storage.put(PATHS.vault, encodeJson(vault))
+    this.storage.setVaultKey(vaultKey)
+    await this.touchVault()
+  }
+
+  async regenerateRecoveryCodes(currentPassword: string): Promise<string[]> {
+    const { vault, vaultKey } = await this.verifyMasterPassword(currentPassword)
+    const { recoveryCodes, recoveryCodesMeta } = await createRecoveryCodeWraps(vaultKey)
+    const { recovery: _legacy, ...cryptoRest } = vault.crypto
+    vault.crypto = {
+      ...cryptoRest,
+      recoveryCodes: recoveryCodesMeta,
+    }
+    await this.storage.put(PATHS.vault, encodeJson(vault))
+    this.storage.setVaultKey(vaultKey)
+    await this.touchVault()
+    return recoveryCodes
   }
 
   lock(): void {
@@ -361,6 +412,21 @@ export class VaultEngine {
   async getEffectiveVersion(secretId: string): Promise<SecretVersion> {
     const secret = await this.getSecret(secretId)
     return this.getVersion(secret.currentVersionId)
+  }
+
+  private async verifyMasterPassword(
+    currentPassword: string,
+  ): Promise<{ vault: Vault; vaultKey: VaultKeyBytes }> {
+    const vault = await this.readVaultMeta()
+    try {
+      const vaultKey = await unlockVaultKey(currentPassword, vault.crypto)
+      return { vault, vaultKey }
+    } catch (err) {
+      if (err instanceof Error && /OperationError|decrypt|unwrap/i.test(err.message)) {
+        throw new Error('Incorrect master password')
+      }
+      throw err
+    }
   }
 
   private async readVaultMeta(): Promise<Vault> {

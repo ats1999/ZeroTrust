@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ChevronLeft, Trash2, History, Save } from 'lucide-react'
+import { ChevronLeft, Trash2, History, Save, Loader2, Pencil } from 'lucide-react'
 import type { SecretVersion, TiptapDocument } from '@/models'
 import { SecretEditor } from '@/editor/SecretEditor'
 import { attachmentIdsFromDocument } from '@/editor/attachmentIds'
@@ -33,12 +33,18 @@ export function EditorPane({ secretId, onBack, showBack, onTrashed }: EditorPane
   const [historyOpen, setHistoryOpen] = useState(false)
   const [history, setHistory] = useState<SecretVersion[]>([])
   const [saving, setSaving] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [trashing, setTrashing] = useState(false)
+  const [uploadingFile, setUploadingFile] = useState<string | null>(null)
+  const [editing, setEditing] = useState(false)
   /** When set, editor shows this historical checkpoint read-only (no restore). */
   const [viewingVersion, setViewingVersion] = useState<SecretVersion | null>(null)
 
+  const isTrashed = secret?.status === 'trashed'
   const isViewingHistory = viewingVersion !== null
   const displayTitle = isViewingHistory ? viewingVersion.title : title
   const displayContent = isViewingHistory ? viewingVersion.content : content
+  const canEdit = !isViewingHistory && !isTrashed && editing
 
   // Load the current saved version into local editor state when the secret changes.
   useEffect(() => {
@@ -46,28 +52,29 @@ export function EditorPane({ secretId, onBack, showBack, onTrashed }: EditorPane
       setTitle('')
       setContent(null)
       setViewingVersion(null)
+      setEditing(false)
       return
     }
     setTitle(liveVersion.title)
     setContent(liveVersion.content)
     setHistoryOpen(false)
     setViewingVersion(null)
+    setEditing(false)
     // Reload only when switching secrets or the saved version changes (after Save).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [secret?.id, liveVersion?.id])
 
   // Unsaved changes exist when the editor state differs from the saved version.
   const hasUnsavedChanges =
-    !isViewingHistory &&
+    canEdit &&
     secret != null &&
-    secret.status !== 'trashed' &&
     liveVersion != null &&
     content != null &&
     (title !== liveVersion.title ||
       JSON.stringify(content) !== JSON.stringify(liveVersion.content))
 
   const handleSave = useCallback(async () => {
-    if (!secret || isViewingHistory || !content) return
+    if (!secret || !canEdit || !content) return
     setSaving(true)
     try {
       await saveSecret(secret.id, {
@@ -75,10 +82,11 @@ export function EditorPane({ secretId, onBack, showBack, onTrashed }: EditorPane
         content,
         attachmentIds: attachmentIdsFromDocument(content),
       })
+      setEditing(false)
     } finally {
       setSaving(false)
     }
-  }, [secret, isViewingHistory, content, title, saveSecret])
+  }, [secret, canEdit, content, title, saveSecret])
 
   const openHistory = async () => {
     if (!secret) return
@@ -88,33 +96,44 @@ export function EditorPane({ secretId, onBack, showBack, onTrashed }: EditorPane
 
   const handleAttach = useCallback(
     async (file: File) => {
-      if (!secret || isViewingHistory) return
-      const attachment = await addAttachment(secret.id, file)
-      setContent((prev) => {
-        if (!prev) return prev
-        return {
-          ...prev,
-          content: [
-            ...(prev.content ?? []),
-            {
-              type: 'attachment',
-              attrs: {
-                attachmentId: attachment.id,
-                filename: attachment.filename,
-                mimeType: attachment.mimeType,
-                size: attachment.size,
+      if (!secret || !canEdit) return
+      setUploadingFile(file.name)
+      try {
+        const attachment = await addAttachment(secret.id, file)
+        setContent((prev) => {
+          if (!prev) return prev
+          return {
+            ...prev,
+            content: [
+              ...(prev.content ?? []),
+              {
+                type: 'attachment',
+                attrs: {
+                  attachmentId: attachment.id,
+                  filename: attachment.filename,
+                  mimeType: attachment.mimeType,
+                  size: attachment.size,
+                },
               },
-            },
-          ],
-        }
-      })
+            ],
+          }
+        })
+      } catch (err) {
+        window.alert(
+          err instanceof Error
+            ? err.message
+            : 'Failed to attach file. Connect Google Drive when prompted on first sync.',
+        )
+      } finally {
+        setUploadingFile(null)
+      }
     },
-    [secret, isViewingHistory, addAttachment],
+    [secret, canEdit, addAttachment],
   )
 
   const handleRemoveAttachment = useCallback(
     (attachmentId: string) => {
-      if (!secret || isViewingHistory) return
+      if (!secret || !canEdit) return
       revokeCachedAttachmentUrl(attachmentId)
       setContent((prev) => {
         if (!prev) return prev
@@ -127,8 +146,44 @@ export function EditorPane({ secretId, onBack, showBack, onTrashed }: EditorPane
         }
       })
     },
-    [secret, isViewingHistory],
+    [secret, canEdit],
   )
+
+  const handleTrash = async () => {
+    if (!secret) return
+    if (
+      !window.confirm(
+        'Move this secret to trash? You can restore it from Trash or delete it permanently later.',
+      )
+    ) {
+      return
+    }
+    setTrashing(true)
+    try {
+      await trashSecret(secret.id)
+      onTrashed?.()
+    } finally {
+      setTrashing(false)
+    }
+  }
+
+  const handleDeleteForever = async () => {
+    if (!secret) return
+    if (
+      !window.confirm(
+        'Permanently delete this secret, all versions, and unreferenced attachments?',
+      )
+    ) {
+      return
+    }
+    setDeleting(true)
+    try {
+      await permanentlyDeleteSecret(secret.id)
+      onTrashed?.()
+    } finally {
+      setDeleting(false)
+    }
+  }
 
   if (!secretId || !secret || !liveVersion || !displayContent) {
     return (
@@ -154,24 +209,40 @@ export function EditorPane({ secretId, onBack, showBack, onTrashed }: EditorPane
         <input
           value={displayTitle}
           onChange={(e) => {
-            if (!isViewingHistory) setTitle(e.target.value)
+            if (canEdit) setTitle(e.target.value)
           }}
-          readOnly={isViewingHistory}
+          readOnly={!canEdit}
           className="min-w-0 flex-1 bg-transparent font-display text-xl text-ink outline-none placeholder:text-muted read-only:text-muted"
           placeholder="Title"
         />
-        {!isViewingHistory && secret.status !== 'trashed' && (
+        {!isViewingHistory && !isTrashed && (
           <>
-            <button
-              type="button"
-              onClick={() => void handleSave()}
-              disabled={!hasUnsavedChanges || saving}
-              className="inline-flex items-center gap-1.5 rounded-md bg-accent px-2.5 py-1.5 text-sm text-accent-fg hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40"
-              title="Save"
-            >
-              <Save className="size-4" />
-              Save
-            </button>
+            {!editing ? (
+              <button
+                type="button"
+                onClick={() => setEditing(true)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-edge px-2.5 py-1.5 text-sm text-ink hover:bg-panel-hover"
+                title="Edit"
+              >
+                <Pencil className="size-4" />
+                Edit
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleSave()}
+                disabled={!hasUnsavedChanges || saving}
+                className="inline-flex items-center gap-1.5 rounded-md bg-accent px-2.5 py-1.5 text-sm text-accent-fg hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40"
+                title="Save"
+              >
+                {saving ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <Save className="size-4" />
+                )}
+                {saving ? 'Saving…' : 'Save'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void openHistory()}
@@ -190,32 +261,29 @@ export function EditorPane({ secretId, onBack, showBack, onTrashed }: EditorPane
           >
             Back to current
           </button>
-        ) : secret.status === 'trashed' ? (
-          <>
-            <button
-              type="button"
-              onClick={() => {
-                if (
-                  window.confirm(
-                    'Permanently delete this secret, all versions, and unreferenced attachments?',
-                  )
-                ) {
-                  void permanentlyDeleteSecret(secret.id).then(() => onTrashed?.())
-                }
-              }}
-              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-danger hover:bg-panel-hover"
-            >
-              Delete forever
-            </button>
-          </>
+        ) : isTrashed ? (
+          <button
+            type="button"
+            onClick={() => void handleDeleteForever()}
+            disabled={deleting}
+            className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-danger hover:bg-panel-hover disabled:opacity-50"
+          >
+            {deleting && <Loader2 className="size-4 animate-spin" />}
+            {deleting ? 'Deleting…' : 'Delete forever'}
+          </button>
         ) : (
           <button
             type="button"
-            onClick={() => void trashSecret(secret.id).then(() => onTrashed?.())}
-            className="rounded-md p-1.5 text-muted hover:bg-panel-hover hover:text-ink"
+            onClick={() => void handleTrash()}
+            disabled={trashing}
+            className="inline-flex items-center gap-1.5 rounded-md p-1.5 text-muted hover:bg-panel-hover hover:text-ink disabled:opacity-50"
             title="Move to trash"
           >
-            <Trash2 className="size-4" />
+            {trashing ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : (
+              <Trash2 className="size-4" />
+            )}
           </button>
         )}
       </header>
@@ -226,17 +294,31 @@ export function EditorPane({ secretId, onBack, showBack, onTrashed }: EditorPane
         </div>
       )}
 
+      {!canEdit && !isViewingHistory && !isTrashed && (
+        <div className="border-b border-edge bg-panel px-4 py-2 text-xs text-muted">
+          Viewing — click Edit to make changes
+        </div>
+      )}
+
+      {uploadingFile && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-edge bg-panel px-4 py-2 text-sm text-muted">
+          <Loader2 className="size-4 animate-spin text-accent" />
+          Uploading {uploadingFile}…
+        </div>
+      )}
+
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <SecretEditor
             content={displayContent}
             onChange={(doc) => {
-              if (!isViewingHistory) setContent(doc)
+              if (canEdit) setContent(doc)
             }}
             onAttach={handleAttach}
             getAttachmentBlob={getAttachmentBlob}
             onRemoveAttachment={handleRemoveAttachment}
-            readOnly={isViewingHistory || secret.status === 'trashed'}
+            readOnly={!canEdit}
+            attaching={uploadingFile != null}
           />
         </div>
         {historyOpen && !isViewingHistory && (

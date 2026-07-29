@@ -1,7 +1,21 @@
 export type { EncryptedPayload, KdfParams, VaultCryptoHeader, VaultKeyBytes, WrappedKey } from './types'
 export { DEFAULT_KDF } from './types'
 export { createKdfParams, deriveKek } from './kdf'
-export { createVaultCrypto, generateVaultKey, unlockVaultKey } from './keys'
+export {
+  createRecoveryCodeWraps,
+  createVaultCrypto,
+  generateVaultKey,
+  hasRecoveryCodes,
+  rewrapVaultKeyWithPassword,
+  unlockVaultKey,
+  unlockVaultKeyWithRecovery,
+} from './keys'
+export {
+  generateRecoveryCode,
+  isValidRecoveryCodeFormat,
+  normalizeRecoveryCode,
+  RECOVERY_CODE_COUNT,
+} from './recovery'
 export { encryptBytes, decryptBytes, wrapVaultKey, unwrapVaultKey } from './encrypt'
 export {
   base64ToBytes,

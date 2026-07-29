@@ -1,6 +1,7 @@
 # ZeroTrust
 
 Encrypted personal vault for stuff you probably shouldn't leave in a Google Doc.
+<img width="1536" height="1024" alt="ChatGPT Image Jul 29, 2026, 07_34_07 PM" src="https://github.com/user-attachments/assets/c251fdfc-72b5-40a3-b82c-59d76d2be320" />
 
 ## Why this exists
 

@@ -108,4 +108,36 @@
 
 .prose-vault :is(h1, h2, h3, h4, h5, h6) { font-family: var(--font-display); font-weight: 600; color: var(--color-ink); }
 
-
+  .prose-vault h1 {
+    font-size: 1.75rem;
+    line-height: 1.2;
+    margin: 1.25rem 0 0.5rem;
+  }
+  .prose-vault h2 {
+    font-size: 1.45rem;
+    line-height: 1.25;
+    margin: 1.1rem 0 0.45rem;
+  }
+  .prose-vault h3 {
+    font-size: 1.25rem;
+    line-height: 1.3;
+    margin: 1rem 0 0.4rem;
+  }
+  .prose-vault h4 {
+    font-size: 1.125rem;
+    line-height: 1.35;
+    margin: 0.85rem 0 0.35rem;
+  }
+  .prose-vault h5 {
+    font-size: 1.0625rem;
+    line-height: 1.4;
+    margin: 0.75rem 0 0.3rem;
+  }
+  .prose-vault h6 {
+    font-size: 0.9375rem;
+    line-height: 1.45;
+    margin: 0.75rem 0 0.3rem;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--color-muted);
+  }
